@@ -1,0 +1,74 @@
+@startuml lab2_containers_interactive
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_TOP_DOWN()
+
+title C4-L2. Ракурс 1: пользовательские операции, оценка и администрирование
+
+Person(guest, "Гость", "До входа")
+Person(student, "Студент", "SH-01: коллекции и вопросы")
+Person(admin, "Администратор", "SH-02: эксплуатация, DLQ и оценка")
+
+System_Ext(provider, "Внешний LLM-провайдер", "SH-03: облачный режим")
+System_Ext(youtube, "YouTube", "SH-04: официальный плеер")
+System_Ext(web, "Публичные сайты и файловые серверы", "SH-04: оригиналы источников")
+
+System_Boundary(sb, "База знаний учебных материалов — интерактивный ракурс") {
+  Container(front, "[Container: SPA] frontend", "React 18, TypeScript", "Интерфейс в браузере и просмотр источников")
+  Container(nginx, "[Container: Web server] nginx", "nginx", "Доставка сборки SPA, прокси API/SSE и подписанных ссылок S3")
+  Container(gate, "[Container: API/BFF] gateway", "Python 3.12, FastAPI", "FR-06, FR-16: JWT, маршрутизация, SSE, rate limit, DLQ")
+  Container(eval, "[Container: CLI job] eval-runner", "Python 3.12, Typer", "FR-15: эталонные прогоны и отчёты")
+
+  Container(identity, "[Container: API] identity", "Python 3.12, FastAPI", "FR-01–02: учётные записи")
+  Container(catalog, "[Container: API] catalog", "Python 3.12, FastAPI, SQLAlchemy", "FR-03–08, FR-14: каталог и статусы")
+  Container(qa, "[Container: API] qa", "Python 3.12, FastAPI", "FR-09–14: поиск, ответ, проверка, цитаты")
+
+  Container(bus, "[Container: Message broker] RabbitMQ", "RabbitMQ 4, AMQP 0-9-1", "Уведомления о прогрессе и очереди DLQ")
+  ContainerDb(pg, "[Container: Database] PostgreSQL", "PostgreSQL 16", "Раздельные identity_db, catalog_db, qa_db")
+  ContainerDb(s3, "[Container: Object storage] MinIO", "MinIO, S3 API", "Загрузка и просмотр материалов")
+  ContainerDb(vector, "[Container: Vector database] Qdrant", "Qdrant", "Индекс фрагментов")
+  ContainerDb(redis, "[Container: Cache] Redis", "Redis 7", "Rate limit и кеш доступа")
+
+  Container(embed, "[Container: Model server] tei-embed", "Hugging Face TEI, bge-m3", "Эмбеддинги")
+  Container(rerank, "[Container: Model server] tei-rerank", "Hugging Face TEI, bge-reranker-v2-m3", "Переранжирование")
+  Container(lite, "[Container: LLM gateway] LiteLLM", "LiteLLM", "Алиасы и провайдерские адаптеры")
+}
+
+Rel(guest, front, "Регистрация и вход", "Веб-интерфейс")
+Rel(student, front, "Коллекции, материалы и вопросы", "Веб-интерфейс")
+Rel(admin, front, "Администрирование и DLQ", "Веб-интерфейс")
+Rel(admin, eval, "Запускает оценку", "CLI")
+
+Rel(nginx, front, "Доставляет сборку SPA", "HTTPS / GET")
+Rel(front, nginx, "API, SSE и подписанные операции S3", "HTTPS / REST / SSE / S3")
+Rel(nginx, gate, "Проксирует API и SSE", "HTTP / REST / SSE")
+Rel(nginx, s3, "Проксирует подписанные PUT/GET", "HTTP / S3")
+Rel(front, youtube, "Просмотр видео", "HTTPS / IFrame API")
+Rel(front, web, "Открытие оригинала", "HTTPS / HTTP")
+
+Rel(gate, identity, "Регистрация, вход, JWKS", "HTTP / REST")
+Rel(gate, catalog, "Коллекции, материалы, исходники", "HTTP / REST")
+Rel(gate, qa, "Вопросы и ответы", "HTTP / REST / SSE")
+Rel(gate, redis, "Rate limit", "RESP / TCP")
+BiRel(gate, bus, "Подписка SSE и разбор DLQ", "AMQP; Management API")
+
+Rel(identity, pg, "Только identity_db", "SQL / PostgreSQL protocol")
+Rel(catalog, pg, "Только catalog_db", "SQL / PostgreSQL protocol")
+Rel(qa, pg, "Только qa_db", "SQL / PostgreSQL protocol")
+Rel(catalog, s3, "Подписанные ссылки и текст", "HTTP / S3 API")
+Rel(catalog, redis, "Инвалидация доступа", "RESP / TCP")
+
+Rel(qa, catalog, "Владелец и готовые материалы", "HTTP / internal REST")
+Rel(qa, redis, "Кеш доступа", "RESP / TCP")
+Rel(qa, vector, "Поиск в пределах владельца", "HTTP / Qdrant API")
+Rel(qa, embed, "Эмбеддинг вопроса", "HTTP / embeddings API")
+Rel(qa, rerank, "Ранжирование фрагментов", "HTTP / rerank API")
+Rel(qa, lite, "Генерация и проверка", "HTTP / OpenAI-compatible API")
+Rel(lite, provider, "Вызов моделей", "HTTPS / API провайдера")
+
+Rel(eval, gate, "Эталоны и вопросы", "HTTP / REST / SSE")
+Rel(eval, qa, "Диагностика поиска", "HTTP / internal REST")
+Rel(eval, lite, "Независимые судьи", "HTTP / OpenAI-compatible API")
+
+SHOW_LEGEND()
+@enduml

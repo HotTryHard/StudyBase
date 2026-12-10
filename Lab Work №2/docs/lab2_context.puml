@@ -1,0 +1,28 @@
+@startuml lab2_context
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Context.puml
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-L1. Системный контекст
+
+Person(guest, "Гость", "Неавторизованный пользователь до входа")
+Person(student, "Студент", "SH-01: персональные коллекции и вопросы")
+Person(admin, "Администратор", "SH-02: эксплуатация, DLQ и оценка качества")
+
+System(sb, "[System] База знаний учебных материалов", "Сбор источников, асинхронная обработка и проверенные ответы с цитатами")
+
+System_Ext(youtube, "YouTube", "SH-04: публичные видео, субтитры и официальный плеер")
+System_Ext(web, "Публичные сайты и файловые серверы", "SH-04: статьи, PDF, аудио и видео")
+System_Ext(llm, "Внешний LLM-провайдер", "SH-03: генерация, проверка и оценка ответов; облачный режим")
+
+Rel(guest, sb, "Регистрация и вход (FR-01–02)", "HTTPS")
+Rel(student, sb, "Коллекции, загрузки, вопросы, просмотр источников (FR-03–14)", "HTTPS / REST / SSE")
+Rel(admin, sb, "Администрирование и разбор DLQ (FR-16)", "HTTPS / REST")
+Rel(admin, sb, "Запуск оценки качества (FR-15)", "CLI")
+
+Rel(sb, youtube, "Получение видео/субтитров и встроенный плеер", "HTTPS")
+Rel(sb, web, "Скачивание разрешённых материалов, открытие оригиналов", "HTTPS / HTTP")
+Rel(sb, llm, "Передача контекста для генерации, проверки и оценки", "HTTPS / API провайдера")
+
+SHOW_LEGEND()
+@enduml

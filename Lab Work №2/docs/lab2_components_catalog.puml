@@ -1,0 +1,47 @@
+@startuml lab2_components_catalog
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-L3. Компоненты catalog
+
+Container(gate, "gateway", "Python 3.12, FastAPI", "Проверенная идентичность пользователя")
+Container(qa, "qa", "Python 3.12, FastAPI", "Проверяет доступ к коллекции")
+Container(bus, "RabbitMQ", "RabbitMQ 4, AMQP 0-9-1", "События конвейера")
+ContainerDb(pg, "PostgreSQL", "PostgreSQL 16", "Общий экземпляр; catalog использует только catalog_db")
+ContainerDb(s3, "MinIO", "MinIO, S3 API", "uploads, raw, extracted, chunks")
+ContainerDb(redis, "Redis", "Redis 7", "Кеш доступа к коллекциям")
+
+Container_Boundary(cat, "catalog: Python 3.12 / FastAPI") {
+  Component(api, "[Component] HTTP Controllers", "FastAPI, Pydantic v2", "FR-03–08, FR-14: DTO, внутренний токен, вызов сценариев")
+  Component(consumer, "[Component] Pipeline Consumer", "FastStream, ReliableConsumer", "FR-06, FR-08: приём событий material.* и передача в сценарии")
+  Component(cases, "[Component] Catalog Use Cases", "Python", "FR-03–08, FR-14: владение, создание, повтор, удаление, проекция")
+  Component(domain, "[Component] Material / Collection", "Python, Pydantic", "FR-03–08: инварианты, конечный автомат статусов и run_id")
+  Component(repo, "[Component] Pg Repositories / Unit of Work", "SQLAlchemy 2, asyncpg", "Транзакции материалов, шагов, inbox и outbox")
+  Component(storage, "[Component] S3 Adapter", "aioboto3", "FR-05, FR-08, FR-14: presigned URL, проверка объекта, чтение текста, очистка")
+  Component(cache, "[Component] Access Cache Adapter", "redis.asyncio", "FR-06, FR-08: инвалидация при готовности и удалении")
+  Component(relay, "[Component] Outbox Relay", "Python, asyncio", "Читает зафиксированные события outbox и отмечает отправку")
+  Component(pub, "[Component] Event Publisher", "FastStream / aio-pika", "Публикация с publisher confirms")
+}
+
+Rel(gate, api, "Запросы с доверенным user_id", "HTTP / REST")
+Rel(qa, api, "Владелец и готовые материалы, внутренний токен", "HTTP / internal REST")
+Rel(bus, consumer, "Доставка событий статуса и удаления", "AMQP")
+
+Rel(api, cases, "Вызов сценария", "in-process async call")
+Rel(consumer, cases, "Применение события / очистка", "in-process async call")
+Rel(cases, domain, "Проверка инвариантов и переходов", "in-process call")
+Rel(cases, repo, "Атомарная запись состояния, inbox и outbox", "in-process async call через порты")
+Rel(cases, storage, "Presigned URL, проверка, чтение текста, удаление", "in-process async call через порты")
+Rel(cases, cache, "Инвалидация доступа", "in-process async call через порт")
+
+Rel(repo, pg, "CRUD и транзакции только в catalog_db", "SQL / PostgreSQL protocol")
+Rel(storage, s3, "Подписанные ссылки, чтение и удаление объектов", "HTTP / S3 API")
+Rel(cache, redis, "Удаление записи кеша доступа", "RESP / TCP")
+
+Rel(relay, repo, "Получает неопубликованные события, фиксирует отправку", "in-process async call")
+Rel(relay, pub, "Публикация конверта после commit состояния", "in-process async call")
+Rel(pub, bus, "submitted / deleted / события повторного запуска", "AMQP / publish + confirm")
+
+SHOW_LEGEND()
+@enduml

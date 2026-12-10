@@ -1,0 +1,115 @@
+@startuml lab2_containers
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_TOP_DOWN()
+
+title C4-L2. Полный обзор контейнеров первой версии
+
+Person(guest, "Гость", "До входа")
+Person(student, "Студент", "SH-01: коллекции и вопросы")
+Person(admin, "Администратор", "SH-02: эксплуатация, DLQ и оценка")
+
+System_Ext(youtube, "YouTube", "SH-04: видео, субтитры и плеер")
+System_Ext(web, "Публичные сайты и файловые серверы", "SH-04: статьи, PDF и медиа")
+System_Ext(provider, "Внешний LLM-провайдер", "SH-03: облачный режим")
+
+System_Boundary(sb, "База знаний учебных материалов") {
+  Boundary(edge, "Клиент и шлюз") {
+    Container(front, "[Container: SPA] frontend", "React 18, TypeScript", "Интерфейс в браузере и просмотр источников")
+    Container(nginx, "[Container: Web server] nginx", "nginx", "Доставка SPA, прокси API/SSE и подписанных ссылок S3")
+    Container(gate, "[Container: API/BFF] gateway", "Python 3.12, FastAPI", "FR-06, FR-16: JWT, маршрутизация, SSE, rate limit, DLQ")
+    Container(eval, "[Container: CLI job] eval-runner", "Python 3.12, Typer", "FR-15: эталонные прогоны и отчёты")
+  }
+
+  Boundary(core, "Интерактивные сервисы и модели") {
+    Container(identity, "[Container: API] identity", "Python 3.12, FastAPI", "FR-01–02: учётные записи и токены")
+    Container(catalog, "[Container: API] catalog", "Python 3.12, FastAPI, SQLAlchemy", "FR-03–08, FR-14: каталог, статусы, повторы, доступ")
+    Container(qa, "[Container: API] qa", "Python 3.12, FastAPI", "FR-09–14: поиск, ответ, проверка опоры, цитаты")
+    Container(embed, "[Container: Model server] tei-embed", "Hugging Face TEI, bge-m3", "Плотные эмбеддинги")
+    Container(rerank, "[Container: Model server] tei-rerank", "Hugging Face TEI, bge-reranker-v2-m3", "Переранжирование")
+    Container(lite, "[Container: LLM gateway] LiteLLM", "LiteLLM", "Алиасы моделей и адаптация провайдера")
+  }
+
+  Boundary(pipeline, "Фоновый конвейер обработки") {
+    Container(fetch, "[Container: Worker] fetcher", "Python 3.12, FastStream, httpx, yt-dlp", "FR-04–05: скачивание и проверка источников")
+    Container(parser, "[Container: Worker] parser", "Python 3.12, PyMuPDF, trafilatura", "Извлечение PDF и статей")
+    Container(trans, "[Container: Worker] transcriber", "Python 3.12, faster-whisper, ffmpeg", "Расшифровка медиа и субтитры")
+    Container(chunk, "[Container: Worker] chunker", "Python 3.12, tokenizers", "Фрагменты и локаторы")
+    Container(index, "[Container: Worker] indexer", "Python 3.12, qdrant-client, fastembed", "FR-08: индексация и удаление векторов")
+  }
+
+  Boundary(data, "Брокер и хранилища") {
+    Container(bus, "[Container: Message broker] RabbitMQ", "RabbitMQ 4, AMQP 0-9-1", "События, отдельные очереди, retry и DLQ")
+    ContainerDb(pg, "[Container: Database] PostgreSQL", "PostgreSQL 16", "Раздельные identity_db, catalog_db, qa_db")
+    ContainerDb(s3, "[Container: Object storage] MinIO", "MinIO, S3 API", "uploads, raw, extracted, chunks")
+    ContainerDb(vector, "[Container: Vector database] Qdrant", "Qdrant", "Dense/sparse индекс с фильтрами владельца")
+    ContainerDb(redis, "[Container: Cache] Redis", "Redis 7", "Rate limit, кеш доступа, inbox воркеров")
+  }
+}
+
+' Пользователи
+Rel(guest, front, "Регистрация и вход", "Веб-интерфейс")
+Rel(student, front, "Коллекции, материалы и вопросы", "Веб-интерфейс")
+Rel(admin, front, "Администрирование и DLQ", "Веб-интерфейс")
+Rel(admin, eval, "Запуск оценки", "CLI")
+
+' Шлюз и фронтенд
+Rel(nginx, front, "Доставляет сборку SPA", "HTTPS / GET")
+Rel(front, nginx, "API, SSE и подписанные операции S3", "HTTPS / REST / SSE / S3")
+Rel(nginx, gate, "Проксирует API и SSE", "HTTP / REST / SSE")
+Rel(nginx, s3, "Проксирует подписанные PUT/GET", "HTTP / S3")
+Rel(front, youtube, "Официальный плеер", "HTTPS / IFrame API")
+Rel(front, web, "Открытие оригиналов", "HTTPS / HTTP")
+
+' Маршрутизация и администрирование
+Rel(gate, identity, "Аутентификация, JWKS", "HTTP / REST")
+Rel(gate, catalog, "Коллекции, материалы, исходники", "HTTP / REST")
+Rel(gate, qa, "Вопросы и ответы", "HTTP / REST / SSE")
+Rel(gate, redis, "Rate limit", "RESP / TCP")
+BiRel(gate, bus, "SSE-уведомления и разбор DLQ", "AMQP; Management API")
+
+' Интерактивные сервисы и модели
+Rel(identity, pg, "Только identity_db", "SQL")
+Rel(catalog, pg, "Только catalog_db (outbox/inbox)", "SQL")
+Rel(qa, pg, "Только qa_db", "SQL")
+Rel(catalog, s3, "Presigned URL, текст, очистка", "HTTP / S3 API")
+Rel(catalog, redis, "Инвалидация доступа", "RESP / TCP")
+Rel(qa, catalog, "Владелец и готовые материалы", "HTTP / internal REST")
+Rel(qa, redis, "Кеш доступа", "RESP / TCP")
+Rel(qa, vector, "Поиск в рамках владельца", "HTTP / Qdrant API")
+Rel(qa, embed, "Эмбеддинг вопроса", "HTTP / embeddings API")
+Rel(qa, rerank, "Переранжирование", "HTTP / rerank API")
+Rel(qa, lite, "Составление и проверка", "HTTP / OpenAI API")
+Rel(lite, provider, "Вызов моделей", "HTTPS / API провайдера")
+
+' Оценка качества
+Rel(eval, gate, "Эталоны и вопросы", "HTTP / REST / SSE")
+Rel(eval, qa, "Диагностика поиска", "HTTP / internal REST")
+Rel(eval, lite, "Независимые судьи", "HTTP / OpenAI API")
+
+' Фоновый конвейер (направленные потоки раскрыты в Ракурсе 2)
+BiRel(catalog, bus, "Команды и события статуса", "AMQP")
+BiRel(fetch, bus, "submitted / fetched", "AMQP")
+BiRel(parser, bus, "fetched.document / extracted", "AMQP")
+BiRel(trans, bus, "fetched.media / extracted, progress", "AMQP")
+BiRel(chunk, bus, "extracted / chunked", "AMQP")
+BiRel(index, bus, "chunked, deleted / indexed", "AMQP")
+
+Rel(fetch, youtube, "Аудио и субтитры", "HTTPS / yt-dlp")
+Rel(fetch, web, "Скачивание URL", "HTTPS / HTTP")
+Rel(fetch, s3, "uploads -> raw", "HTTP / S3 API")
+Rel(parser, s3, "raw -> extracted", "HTTP / S3 API")
+Rel(trans, s3, "raw -> extracted, чекпоинты", "HTTP / S3 API")
+Rel(chunk, s3, "extracted -> chunks", "HTTP / S3 API")
+Rel(index, s3, "Чтение chunks", "HTTP / S3 API")
+Rel(index, embed, "Эмбеддинги документов", "HTTP / embeddings API")
+Rel(index, vector, "Upsert / delete", "HTTP / Qdrant API")
+
+Rel(fetch, redis, "Inbox", "RESP / TCP")
+Rel(parser, redis, "Inbox", "RESP / TCP")
+Rel(trans, redis, "Inbox", "RESP / TCP")
+Rel(chunk, redis, "Inbox", "RESP / TCP")
+Rel(index, redis, "Inbox", "RESP / TCP")
+
+SHOW_LEGEND()
+@enduml

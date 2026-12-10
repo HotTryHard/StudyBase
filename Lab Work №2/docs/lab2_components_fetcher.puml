@@ -1,0 +1,46 @@
+@startuml lab2_components_fetcher
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Component.puml
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-L3. Компоненты событийного fetcher
+
+Container(bus, "RabbitMQ", "RabbitMQ 4, AMQP 0-9-1", "submitted, fetched, retry, DLQ")
+ContainerDb(s3, "MinIO", "MinIO, S3 API", "uploads и raw")
+ContainerDb(redis, "Redis", "Redis 7", "Inbox: кеш обработанных event_id")
+System_Ext(youtube, "YouTube", "SH-04: публичные видео и субтитры")
+System_Ext(web, "Публичные сайты и файловые серверы", "SH-04: статьи, PDF, аудио и видео")
+
+Container_Boundary(fetch, "fetcher: Python 3.12 / FastStream") {
+  Component(entry, "[Component] Submitted Consumer", "FastStream, Pydantic v2", "FR-04, FR-05: разбор события вместо HTTP-контроллера")
+  Component(runtime, "[Component] ReliableConsumer", "Python, sb-messaging", "FR-07: ack, повторы, классификация ошибок, retry/DLQ")
+  Component(usecase, "[Component] FetchMaterial", "Python", "FR-04, FR-05: получение и сохранение источника")
+  Component(domain, "[Component] Source Policy / Artifact", "Python, Pydantic", "Допустимые типы, размер, длительность, метаданные")
+  Component(guard, "[Component] UrlGuard", "Python, ipaddress", "Проверка URL и адресов каждого редиректа против SSRF")
+  Component(fetchers, "[Component] Fetcher Registry / Adapters", "httpx, yt-dlp, python-magic", "HTTP, YouTube, загруженный файл; выбор стратегии")
+  Component(objects, "[Component] Object Storage Adapter", "aioboto3", "Чтение uploads, запись raw по детерминированному ключу")
+  Component(inbox, "[Component] Inbox Repository", "redis.asyncio", "Учёт event_id; корректность дублируется идемпотентной записью")
+  Component(pub, "[Component] Event Publisher", "FastStream / aio-pika", "fetched, stage_started, retrying, failed; подтверждённая отправка")
+}
+
+Rel(bus, entry, "material.submitted", "AMQP / consume")
+Rel(entry, runtime, "Передача конверта", "in-process async call")
+Rel(runtime, usecase, "Выполнение обработчика", "in-process async call")
+Rel(runtime, inbox, "Проверка и фиксация event_id", "in-process async call")
+Rel(runtime, pub, "Ошибки, повторы и DLQ", "in-process async call")
+
+Rel(usecase, domain, "Применение лимитов и сбор результата", "in-process call")
+Rel(usecase, fetchers, "Выбор и запуск загрузчика", "in-process async call через порт")
+Rel(fetchers, guard, "Проверка сетевого назначения", "in-process call")
+Rel(fetchers, youtube, "Аудиодорожка и субтитры", "HTTPS / yt-dlp")
+Rel(fetchers, web, "Получение источника после проверки URL", "HTTPS / HTTP")
+Rel(fetchers, objects, "Чтение ранее загруженного файла", "in-process async call")
+Rel(usecase, objects, "Сохранение артефакта в raw", "in-process async call")
+
+Rel(objects, s3, "GET / PUT объектов", "HTTP / S3 API")
+Rel(inbox, redis, "SET NX / проверка ключа", "RESP / TCP")
+Rel(usecase, pub, "Публикует результат после записи объекта", "in-process async call")
+Rel(pub, bus, "fetched.document / fetched.media, статусы, retry/DLQ", "AMQP / publish + confirm")
+
+SHOW_LEGEND()
+@enduml

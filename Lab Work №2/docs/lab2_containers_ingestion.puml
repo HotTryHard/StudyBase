@@ -1,0 +1,58 @@
+@startuml lab2_containers_ingestion
+!include https://raw.githubusercontent.com/plantuml-stdlib/C4-PlantUML/master/C4_Container.puml
+
+LAYOUT_LEFT_RIGHT()
+
+title C4-L2. Ракурс 2: фоновая обработка материалов
+
+System_Ext(youtube, "YouTube", "SH-04: публичные видео и субтитры")
+System_Ext(web, "Публичные сайты и файловые серверы", "SH-04: статьи, PDF, аудио и видео")
+
+System_Boundary(sb, "База знаний учебных материалов — ракурс обработки") {
+  Container(gate, "[Container: API/BFF] gateway", "Python 3.12, FastAPI", "FR-06: доставка SSE-уведомлений интерфейсу")
+  Container(catalog, "[Container: API] catalog", "Python 3.12, FastAPI, SQLAlchemy", "Команды, outbox, очистка и проекция состояния")
+  Container(bus, "[Container: Message broker] RabbitMQ", "RabbitMQ 4, AMQP 0-9-1", "Отдельные очереди шагов, retry и DLQ")
+
+  Container(fetch, "[Container: Worker] fetcher", "Python 3.12, FastStream, httpx, yt-dlp", "Получение источника")
+  Container(parser, "[Container: Worker] parser", "Python 3.12, PyMuPDF, trafilatura", "Текст PDF и статей")
+  Container(trans, "[Container: Worker] transcriber", "Python 3.12, faster-whisper, ffmpeg", "Текст медиа с таймкодами")
+  Container(chunk, "[Container: Worker] chunker", "Python 3.12, tokenizers", "Фрагменты и локаторы")
+  Container(index, "[Container: Worker] indexer", "Python 3.12, qdrant-client, fastembed", "Запись и удаление векторов")
+
+  ContainerDb(pg, "[Container: Database] PostgreSQL", "PostgreSQL 16", "catalog_db: материалы, outbox, inbox")
+  ContainerDb(s3, "[Container: Object storage] MinIO", "MinIO, S3 API", "uploads / raw / extracted / chunks")
+  ContainerDb(vector, "[Container: Vector database] Qdrant", "Qdrant", "Индекс фрагментов")
+  Container(embed, "[Container: Model server] tei-embed", "Hugging Face TEI, bge-m3", "Эмбеддинги документов")
+}
+
+Rel(catalog, pg, "Состояние, outbox и inbox", "SQL / PostgreSQL protocol")
+Rel(catalog, bus, "submitted / deleted / повтор шага", "AMQP / publish")
+Rel(bus, catalog, "События статуса и удаления", "AMQP / delivery")
+Rel(bus, gate, "Уведомления владельцу", "AMQP / delivery")
+
+Rel(bus, fetch, "submitted", "AMQP / delivery")
+Rel(fetch, bus, "fetched.document / fetched.media", "AMQP / publish")
+Rel(bus, parser, "fetched.document", "AMQP / delivery")
+Rel(bus, trans, "fetched.media", "AMQP / delivery")
+Rel(parser, bus, "extracted", "AMQP / publish")
+Rel(trans, bus, "extracted / progress", "AMQP / publish")
+Rel(bus, chunk, "extracted", "AMQP / delivery")
+Rel(chunk, bus, "chunked", "AMQP / publish")
+Rel(bus, index, "chunked / deleted", "AMQP / delivery")
+Rel(index, bus, "indexed", "AMQP / publish")
+
+Rel(fetch, youtube, "Аудио и субтитры", "HTTPS / yt-dlp")
+Rel(fetch, web, "Скачивание", "HTTPS / HTTP")
+
+Rel(fetch, s3, "Чтение uploads, запись raw", "HTTP / S3 API")
+Rel(parser, s3, "Чтение raw, запись extracted", "HTTP / S3 API")
+Rel(trans, s3, "Чтение raw, запись extracted и чекпоинтов", "HTTP / S3 API")
+Rel(chunk, s3, "Чтение extracted, запись chunks", "HTTP / S3 API")
+Rel(index, s3, "Чтение chunks", "HTTP / S3 API")
+Rel(catalog, s3, "Очистка файлов материала (FR-08)", "HTTP / S3 API")
+
+Rel(index, embed, "Эмбеддинги документов", "HTTP / embeddings API")
+Rel(index, vector, "Upsert / delete", "HTTP / Qdrant API")
+
+SHOW_LEGEND()
+@enduml
