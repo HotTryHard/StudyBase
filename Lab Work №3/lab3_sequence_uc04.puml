@@ -1,0 +1,123 @@
+@startuml lab3_sequence_uc04
+skinparam dpi 150
+skinparam shadowing false
+skinparam sequenceMessageAlign center
+skinparam responseMessageBelowArrow true
+skinparam maxMessageSize 220
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+
+title Диаграмма последовательности: UC-04 [FR-04] Добавить материал по URL (catalog)
+
+participant "gateway\n[Container: API/BFF]" as Gate
+participant "HTTP Controllers\n[Component]" as Ctrl
+participant "Catalog Use Cases\n(SubmitMaterialByUrl)" as UC
+participant "Material / Collection\n[Domain Model]" as Domain
+participant "Pg Repositories /\nUnit of Work" as Repo
+database "PostgreSQL\n(catalog_db)" as DB
+
+Gate -> Ctrl : POST /api/v1/collections/{collection_id}/materials\n(X-User-Id, X-Internal-Token, body: SubmitMaterialRequest)
+activate Ctrl
+
+' Шаг 0: проверка внутреннего токена межсервисного доступа
+alt X-Internal-Token отсутствует или не совпадает (hmac.compare_digest)
+  Ctrl --> Gate : 401 Unauthorized\n{error: {code: "INTERNAL_AUTH_FAILED", ...}}
+else X-Internal-Token корректен
+
+  Ctrl -> UC : execute(cmd: SubmitMaterialCommand)
+  activate UC
+
+  ' Шаг 1: проверка владения коллекцией
+  UC -> Repo : get_for_owner(collection_id, user_id)
+  activate Repo
+  Repo -> DB : SELECT id, owner_id FROM collections\nWHERE id = :collection_id AND owner_id = :user_id AND deleted_at IS NULL
+  activate DB
+  DB --> Repo : row | null
+  deactivate DB
+  Repo --> UC : Collection | None
+  deactivate Repo
+
+  alt Коллекция не найдена или принадлежит другому пользователю
+    UC --> Ctrl : raise CollectionNotFoundError(collection_id)
+    Ctrl --> Gate : 404 Not Found\n{error: {code: "COLLECTION_NOT_FOUND", ...}}
+  else Коллекция существует и принадлежит user_id
+
+    ' Шаг 2: валидация и нормализация URL
+    UC -> Domain : UrlNormalizer.normalize(url: str)
+    activate Domain
+    Domain --> UC : NormalizedUrl(canonical_url, dedup_key) | InvalidUrlError
+    deactivate Domain
+
+    alt Недопустимая схема (не http/https) или длина > 2048
+      UC --> Ctrl : propagate InvalidUrlError(reason)
+      Ctrl --> Gate : 422 Unprocessable Entity\n{error: {code: "INVALID_URL", ...}}
+    else URL корректен
+
+      UC -> Domain : SourceClassifier.classify(canonical_url: str)
+      activate Domain
+      Domain --> UC : source_type: SourceType
+      deactivate Domain
+
+      ' Шаг 3: проверка дедупликации среди активных (неудалённых) материалов
+      UC -> Repo : find_by_dedup_key(collection_id, dedup_key)
+      activate Repo
+      Repo -> DB : SELECT id FROM materials\nWHERE collection_id = :collection_id AND dedup_key = :dedup_key AND deleted_at IS NULL
+      activate DB
+      DB --> Repo : existing_id | null
+      deactivate DB
+      Repo --> UC : existing_material_id | None
+      deactivate Repo
+
+      alt Активный материал с таким dedup_key уже есть в коллекции
+        UC --> Ctrl : raise DuplicateMaterialError(existing_id)
+        Ctrl --> Gate : 409 Conflict\n{error: {code: "DUPLICATE_MATERIAL", details: {existing_id}}}
+      else Дубликат отсутствует — атомарная запись материала и outbox
+
+        UC -> Domain : Material.submit(id, collection_id, owner_id, source_type, canonical_url, dedup_key, run_id, now, title_hint, language)
+        activate Domain
+        Domain --> UC : material: Material (status = queued)
+        deactivate Domain
+
+        UC -> Domain : OutboxEvent.material_submitted(event_id, material, now)
+        activate Domain
+        Domain --> UC : outbox_event: OutboxEvent
+        deactivate Domain
+
+        UC -> Repo : uow.begin()
+        activate Repo
+        Repo -> DB : BEGIN TRANSACTION
+        activate DB
+        DB --> Repo : ok
+
+        UC -> Repo : save_material(material)
+        Repo -> DB : INSERT INTO materials (...) VALUES (...)
+        DB --> Repo : ok
+
+        UC -> Repo : add_event(outbox_event)
+        Repo -> DB : INSERT INTO outbox (event_id, material_id, routing_key, envelope) VALUES (...)
+        DB --> Repo : ok
+
+        UC -> Repo : uow.commit()
+        Repo -> DB : COMMIT
+        DB --> Repo : committed
+        deactivate DB
+        Repo --> UC : ok
+        deactivate Repo
+
+        UC --> Ctrl : MaterialResult(id, collection_id, source_type, status="queued", ...)
+        Ctrl --> Gate : 202 Accepted\nMaterialResponse {id, status: "queued", current_run_id, ...}
+      end
+    end
+  end
+
+  deactivate UC
+end
+
+deactivate Ctrl
+
+note over Repo, DB
+  После COMMIT фоновый Outbox Relay (вне синхронного HTTP-среза)
+  публикует событие material.submitted в RabbitMQ.
+end note
+
+@enduml

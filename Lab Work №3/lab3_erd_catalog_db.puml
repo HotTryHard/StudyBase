@@ -1,0 +1,87 @@
+@startuml lab3_erd_catalog_db
+hide circle
+skinparam dpi 150
+skinparam shadowing false
+skinparam linetype ortho
+skinparam defaultFontName Arial
+skinparam defaultFontSize 11
+
+
+title Модель базы данных catalog_db (ERD, нотация Crow's Foot)
+
+entity "collections" as collections {
+  * id : uuid <<PK>>
+  --
+  * owner_id : uuid <<NOT NULL>>
+  * title : text <<NOT NULL>>
+  * description : text <<NOT NULL>>
+  * created_at : timestamptz <<NOT NULL>>
+  * updated_at : timestamptz <<NOT NULL>>
+  deleted_at : timestamptz <<NULL>>
+}
+
+entity "materials" as materials {
+  * id : uuid <<PK>>
+  --
+  * collection_id : uuid <<FK, NOT NULL>>
+  * owner_id : uuid <<NOT NULL>>
+  * source_type : text <<NOT NULL>>
+  resolved_source_type : text <<NULL>>
+  source_url : text <<NULL>>
+  final_url : text <<NULL>>
+  * dedup_key : text <<UK(collection_id, dedup_key), NOT NULL>>
+  title : text <<NULL>>
+  language : text <<NULL>>
+  * status : text <<NOT NULL>>
+  progress_percent : smallint <<NULL>>
+  failed_stage : text <<NULL>>
+  error_code : text <<NULL>>
+  * current_run_id : uuid <<NOT NULL>>
+  raw_key : text <<NULL>>
+  extracted_key : text <<NULL>>
+  chunks_key : text <<NULL>>
+  * created_at : timestamptz <<NOT NULL>>
+  * updated_at : timestamptz <<NOT NULL>>
+  deleted_at : timestamptz <<NULL>>
+}
+
+entity "material_stage_runs" as stage_runs {
+  * id : uuid <<PK>>
+  --
+  * material_id : uuid <<FK, NOT NULL>>
+  * run_id : uuid <<UK(material_id, run_id, stage), NOT NULL>>
+  * stage : text <<UK(material_id, run_id, stage), NOT NULL>>
+  * status : text <<NOT NULL>>
+  * attempt : smallint <<NOT NULL>>
+  started_at : timestamptz <<NULL>>
+  finished_at : timestamptz <<NULL>>
+  error_code : text <<NULL>>
+  error_message : text <<NULL>>
+  * metrics : jsonb <<NOT NULL>>
+}
+
+entity "outbox" as outbox {
+  * id : bigserial <<PK>>
+  --
+  * event_id : uuid <<UK, NOT NULL>>
+  * material_id : uuid <<FK, NOT NULL>>
+  * routing_key : text <<NOT NULL>>
+  * envelope : jsonb <<NOT NULL>>
+  * created_at : timestamptz <<NOT NULL>>
+  published_at : timestamptz <<NULL>>
+}
+
+entity "inbox" as inbox {
+  * consumer : text <<PK>>
+  * event_id : uuid <<PK>>
+  --
+  material_id : uuid <<FK, NULL>>
+  * processed_at : timestamptz <<NOT NULL>>
+}
+
+collections ||--o{ materials : "1 : 0..*\nсодержит"
+materials ||--o{ stage_runs : "1 : 0..*\nистория шагов"
+materials ||--|{ outbox : "1 : 1..*\nпорождает события"
+materials |o--o{ inbox : "0..1 : 0..*\nобработанные события"
+
+@enduml
